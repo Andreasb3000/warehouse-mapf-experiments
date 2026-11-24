@@ -645,6 +645,7 @@ bool PBS::terminate(PBSNode* curr) {
 
         return true;
     }
+    return false;
 }
 
 bool PBS::generateRoot() {
