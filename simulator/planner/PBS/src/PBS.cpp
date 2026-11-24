@@ -3,6 +3,7 @@
 #include <algorithm>  // std::shuffle
 #include <chrono>     // std::chrono::system_clock
 #include <random>     // std::default_random_engine
+#include <iostream>
 
 #include "SIPP.h"
 #include "SpaceTimeAStar.h"
@@ -624,14 +625,26 @@ bool PBS::terminate(PBSNode* curr) {
         return true;
     }
     if (runtime > time_limit ||
-        num_HL_expanded > node_limit) {  // time/node out
+        num_HL_expanded > node_limit) {
+
+        std::cerr
+            << "[PBS_TERMINATION]"
+            << " time_limit_exceeded=" << (runtime > time_limit)
+            << " node_limit_exceeded=" << (num_HL_expanded > node_limit)
+            << " cpu_runtime_s=" << runtime
+            << " time_limit_s=" << time_limit
+            << " hl_expanded=" << num_HL_expanded
+            << " node_limit=" << node_limit
+            << std::endl;
+
         solution_cost = -1;
         solution_found = false;
-        if (screen > 0)  // 1 or 2
+
+        if (screen > 0)
             printResults();
+
         return true;
     }
-    return false;
 }
 
 bool PBS::generateRoot() {
