@@ -214,6 +214,9 @@ def run_case(directory, spec, docker_host, timeout_s=5400, *, inputs=None):
         spec['workload_seed'], duration_s=spec['horizon_s'], fleet_size=spec['num_agents'], trigger='outer_overlap')
     config.update(image=spec['image_id'], wall_timeout_s=timeout_s)
     config['parameters'].update(sim_window_tick=20, single_agent_solver='ASTAR')
+    if 'cpu_cutoff_s' in spec:
+        config['parameters']['cutoffTime'] = spec['cpu_cutoff_s']
+        config['parameters']['execution_lookahead_s'] = spec['execution_lookahead_s']
     for name, value in [('map.json', map_doc), ('scenario.json', scenario), ('config.json', config),
                         ('tasks.json', tasks), ('assignment.json', assignment), ('run_spec.json', spec)]:
         write_json(directory / name, value)
@@ -308,12 +311,20 @@ def main():
     parser.add_argument('--methods', nargs='+', choices=METHODS, default=list(METHODS))
     parser.add_argument('--partition', choices=PARTITIONS, default='cells')
     parser.add_argument('--horizon-s', type=int, default=240)
+    parser.add_argument('--cpu-cutoff-s', type=int, default=1,
+                        help='PBS CPU seconds per candidate (offline budget)')
+    parser.add_argument('--execution-lookahead-s', type=float, default=1.0,
+                        help='Nominal execution lookahead in seconds, independent of CPU cutoff')
     parser.add_argument('--minimum-mean-eta-gain-s', type=float, default=.5)
     args = parser.parse_args()
     if Path(args.study).name != args.study or args.study in ('', '.', '..'):
         parser.error('Choose a fresh simple study name')
     if args.horizon_s < 20 or args.horizon_s % 2:
         parser.error('Native duration must be even and at least 20 seconds')
+    if args.cpu_cutoff_s <= 0:
+        parser.error('CPU cutoff must be positive')
+    if not math.isfinite(args.execution_lookahead_s) or args.execution_lookahead_s < 0:
+        parser.error('Execution lookahead must be finite and nonnegative')
     if not math.isfinite(args.minimum_mean_eta_gain_s) or args.minimum_mean_eta_gain_s < 0:
         parser.error('ETA margin must be finite and nonnegative')
     if any(len(v) != len(set(v)) for v in (args.fleets, args.seeds, args.methods)):
@@ -326,6 +337,11 @@ def main():
         if digest(REPO / relative) != expected:
             raise ValueError(f'Compiled native source mismatch: {relative}')
     build_paths = build_proof_artifacts(args.build_proof, image, compiled)
+    # Verify the Python launcher copied into the image, not just compiled C++.
+    launcher_bytes = subprocess.check_output(docker + ['run', '--rm', '--platform', 'linux/amd64', image,
+                                               'cat', '/usr/project/run_lifelong.py'])
+    if launcher_bytes != (REPO / 'run_lifelong.py').read_bytes():
+        raise ValueError('Image launcher differs from checkout; rebuild the native image')
     paths = [Path(__file__), REPORT/'code/route_search_policy.py',
              REPORT/'code/spatial_partitions.py', REPORT/'code/route_eta.py',
              REPORT/'code/features.py', REPORT/'code/fleet_cases.py', REPORT/'code/fleet_execution.py',
@@ -339,7 +355,8 @@ def main():
     specs = [dict(run_id=f'w{s}_fleet{n}_{m}', workload_seed=s, num_agents=n, method=m,
                   trigger='outer_overlap', horizon_s=args.horizon_s, image_id=image,
                   minimum_mean_eta_gain_s=args.minimum_mean_eta_gain_s,
-                  partition=args.partition)
+                  partition=args.partition, cpu_cutoff_s=args.cpu_cutoff_s,
+                   execution_lookahead_s=args.execution_lookahead_s)
              for s in args.seeds for n in args.fleets for m in args.methods]
     random.Random(20261103).shuffle(specs)
     manifest = {'schema_version': 1, 'status': 'prepared', 'accounting': 'native_time_only',
@@ -351,7 +368,8 @@ def main():
                            'spatial_partition': args.partition, 'refresh_s': 2., 'warmup_s': 12.,
                            'minimum_mean_eta_gain_s': args.minimum_mean_eta_gain_s,
                            'cost_forecast_horizon_s': 20., 'eta_horizon_s': 30., 'cost_weights': [0., 2., 8.],
-                           'candidate_budget': 3, 'primary_cpu_budget_per_candidate_s': 1.,
+                           'candidate_budget': 3, 'primary_cpu_budget_per_candidate_s': args.cpu_cutoff_s,
+                            'execution_lookahead_s': args.execution_lookahead_s,
                            'base_failure': 'Skip alternatives and execute unchanged native fallback.',
                            'selection': 'Zero wins ties and sub-margin gains; install exact evaluated plan.',
                            'objective': 'Mean common accepted-service ETA with optimistic nominal tail.',

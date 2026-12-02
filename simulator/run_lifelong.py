@@ -124,6 +124,23 @@ def run_simulator(args, timeout: float = None, output_log: str = None):
         logger.info("Processes killed.")
 
 
+def execution_lookahead(cutoff_s, lookahead_s, velocity_cm_s, ticks_per_second):
+    """Convert nominal execution lookahead to half-cell actions and ticks."""
+    seconds = cutoff_s if lookahead_s is None else lookahead_s
+    if not np.isfinite(seconds) or seconds < 0:
+        raise ValueError("execution_lookahead_s must be finite and nonnegative")
+    if not np.isfinite(cutoff_s) or cutoff_s <= 0:
+        raise ValueError("cutoffTime must be finite and positive")
+    if not np.isfinite(velocity_cm_s) or velocity_cm_s <= 0:
+        raise ValueError("velocity must be finite and positive")
+    if not np.isfinite(ticks_per_second) or ticks_per_second <= 0:
+        raise ValueError("ticks_per_second must be finite and positive")
+    action_s = 0.5 / (velocity_cm_s / 100)
+    distance = int(np.ceil(seconds / action_s))
+    ticks = int(np.ceil(distance * action_s * ticks_per_second))
+    return distance, ticks
+
+
 def run_lifelong_argos(
     map_filepath: str = "maps/kiva_large_w_mode.json",
     num_agents: int = 100,
@@ -161,6 +178,7 @@ def run_lifelong_argos(
     save_solver: bool = False,
     save_heuristics_table: bool = False,
     scenario_file: str = None,
+    execution_lookahead_s: float = None,
 ):
     """Function to run the LSMART simulator with the given parameters.
 
@@ -241,7 +259,8 @@ def run_lifelong_argos(
 
             Defaults to 10.
 
-        cutoffTime (int, optional): time limit of the planner in seconds. With the periodic invocation policy (``default``), the ``cutoffTime`` should be less than or equal to the simulation window in seconds (:math:`\\frac{sim_window_tick}{ticks_per_second}`). Defaults to 1.
+        cutoffTime (int, optional): planner CPU-time budget in seconds. Defaults to 1.
+        execution_lookahead_s (float, optional): nominal execution lookahead in seconds. If omitted, uses cutoffTime (legacy behavior). Larger CPU budgets with shorter lookahead are intended for offline experiments, not real-time guarantees.
         frame_grab (bool, optional): whether to enable frame grabber in Argos.
             If enabled, the simulator will save screenshots to the ``frames``
             folder. The screenshots can be combined into a video using external
@@ -323,18 +342,11 @@ def run_lifelong_argos(
     if screen > 0:
         logger.info(f"Argos config file created at {argos_config_filepath}.")
 
-    # Infer look_ahead_dist from cutoffTime
-    # The look_ahead_dist is the number of actions the planner should
-    # look ahead to find the start location for the robot. The planner will
-    # return in cutoffTime seconds, so look_ahead_dist should be set to the
-    # number of actions that can be executed in cutoffTime seconds.
-    # Each action corresponds to half of a grid, which is 0.5 m, so the
-    # shortest time it takes to execute an action is
-    # 0.5 m / (velocity / 100 m/s).
-    look_ahead_dist = np.ceil(cutoffTime / (0.5 /
-                                            (velocity / 100))).astype(int)
-    look_ahead_tick = np.ceil(look_ahead_dist * (0.5 / (velocity / 100)) *
-                              ticks_per_second).astype(int)
+    # Execution lookahead is independent of the planner's CPU budget when
+    # explicitly configured. Each execution action covers half a grid cell.
+    # Retain the original coupling for callers that omit the new option.
+    look_ahead_dist, look_ahead_tick = execution_lookahead(
+        cutoffTime, execution_lookahead_s, velocity, ticks_per_second)
 
     # Infer the planning window
     # planning window = sim window in timesteps + look_ahead_dist in timesteps
