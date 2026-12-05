@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "Instance.h"
 #include "ConstraintTable.h"
+#include <limits>
 
 class LLNode // low-level node
 {
@@ -86,6 +87,10 @@ class SingleAgentSolver
 public:
 	uint64_t num_expanded = 0;
 	uint64_t num_generated = 0;
+    // A per-call allowance supplied by PBS from its cumulative remaining budget.
+    uint64_t expansion_budget = std::numeric_limits<uint64_t>::max();
+    bool expansion_budget_hit = false;
+    void setExpansionBudget(uint64_t remaining) { expansion_budget = remaining; }
 
 	double runtime_build_CT = 0; // runtimr of building constraint table
 	double runtime_build_CAT = 0; // runtime of building conflict avoidance table

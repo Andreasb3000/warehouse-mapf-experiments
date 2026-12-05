@@ -217,6 +217,7 @@ def run_case(directory, spec, docker_host, timeout_s=5400, *, inputs=None):
     if 'cpu_cutoff_s' in spec:
         config['parameters']['cutoffTime'] = spec['cpu_cutoff_s']
         config['parameters']['execution_lookahead_s'] = spec['execution_lookahead_s']
+        config['parameters']['ll_step_limit'] = spec.get('ll_step_limit', 0)
     for name, value in [('map.json', map_doc), ('scenario.json', scenario), ('config.json', config),
                         ('tasks.json', tasks), ('assignment.json', assignment), ('run_spec.json', spec)]:
         write_json(directory / name, value)
@@ -312,7 +313,9 @@ def main():
     parser.add_argument('--partition', choices=PARTITIONS, default='cells')
     parser.add_argument('--horizon-s', type=int, default=240)
     parser.add_argument('--cpu-cutoff-s', type=int, default=1,
-                        help='PBS CPU seconds per candidate (offline budget)')
+                        help='PBS CPU seconds per candidate; 0 disables with a positive LL budget')
+    parser.add_argument('--ll-step-limit', type=int, default=0,
+                        help='Cumulative low-level expansions per PBS candidate; 0 disables')
     parser.add_argument('--execution-lookahead-s', type=float, default=1.0,
                         help='Nominal execution lookahead in seconds, independent of CPU cutoff')
     parser.add_argument('--minimum-mean-eta-gain-s', type=float, default=.5)
@@ -321,8 +324,10 @@ def main():
         parser.error('Choose a fresh simple study name')
     if args.horizon_s < 20 or args.horizon_s % 2:
         parser.error('Native duration must be even and at least 20 seconds')
-    if args.cpu_cutoff_s <= 0:
-        parser.error('CPU cutoff must be positive')
+    if not 0 <= args.ll_step_limit <= 2**63 - 1:
+        parser.error('LL step limit must be a nonnegative signed 64-bit integer')
+    if args.cpu_cutoff_s < 0 or (args.cpu_cutoff_s == 0 and args.ll_step_limit == 0):
+        parser.error('Require positive CPU cutoff or positive LL step limit')
     if not math.isfinite(args.execution_lookahead_s) or args.execution_lookahead_s < 0:
         parser.error('Execution lookahead must be finite and nonnegative')
     if not math.isfinite(args.minimum_mean_eta_gain_s) or args.minimum_mean_eta_gain_s < 0:
@@ -356,7 +361,8 @@ def main():
                   trigger='outer_overlap', horizon_s=args.horizon_s, image_id=image,
                   minimum_mean_eta_gain_s=args.minimum_mean_eta_gain_s,
                   partition=args.partition, cpu_cutoff_s=args.cpu_cutoff_s,
-                   execution_lookahead_s=args.execution_lookahead_s)
+                  execution_lookahead_s=args.execution_lookahead_s,
+                  ll_step_limit=args.ll_step_limit)
              for s in args.seeds for n in args.fleets for m in args.methods]
     random.Random(20261103).shuffle(specs)
     manifest = {'schema_version': 1, 'status': 'prepared', 'accounting': 'native_time_only',
@@ -369,7 +375,8 @@ def main():
                            'minimum_mean_eta_gain_s': args.minimum_mean_eta_gain_s,
                            'cost_forecast_horizon_s': 20., 'eta_horizon_s': 30., 'cost_weights': [0., 2., 8.],
                            'candidate_budget': 3, 'primary_cpu_budget_per_candidate_s': args.cpu_cutoff_s,
-                            'execution_lookahead_s': args.execution_lookahead_s,
+                           'execution_lookahead_s': args.execution_lookahead_s,
+                           'll_step_limit_per_candidate': args.ll_step_limit,
                            'base_failure': 'Skip alternatives and execute unchanged native fallback.',
                            'selection': 'Zero wins ties and sub-margin gains; install exact evaluated plan.',
                            'objective': 'Mean common accepted-service ETA with optimistic nominal tail.',

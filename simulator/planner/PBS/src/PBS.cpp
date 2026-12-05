@@ -29,6 +29,10 @@ PBS::PBS(const Instance& instance, bool sipp, int screen)
 
 bool PBS::solve(double _time_limit) {
     this->time_limit = _time_limit;
+    if (_time_limit < 0 || (_time_limit == 0 && ll_step_limit == 0))
+        throw std::invalid_argument("PBS requires a positive CPU limit or LL step limit");
+    ll_budget_hit = false;
+    termination_reason = "search_exhausted";
 
     // if (screen > 0)  // 1 or 2
     // {
@@ -39,7 +43,10 @@ bool PBS::solve(double _time_limit) {
     // set timer
     start = clock();
 
-    generateRoot();
+    if (!generateRoot()) {
+        termination_reason = ll_budget_hit ? "ll_budget" : "root_no_path";
+        return finishSolve();
+    }
 
     while (!open_list.empty()) {
         auto curr = selectNode();
@@ -59,11 +66,46 @@ bool PBS::solve(double _time_limit) {
         vector<Path*> copy(paths);
         generateChild(0, curr, curr->conflict->a1, curr->conflict->a2);
         paths = copy;
-        generateChild(1, curr, curr->conflict->a2, curr->conflict->a1);
+        if (!ll_budget_hit)
+            generateChild(1, curr, curr->conflict->a2, curr->conflict->a1);
         runtime_generate_child += (double)(clock() - t1) / CLOCKS_PER_SEC;
         pushNodes(curr->children[0], curr->children[1]);
         curr->clear();
+        if (ll_budget_hit) {
+            termination_reason = "ll_budget";
+            break;
+        }
     }  // end of while loop
+    return finishSolve();
+}
+
+void PBS::prepareLowLevel(int agent) {
+    if (ll_step_limit != 0) {
+        const uint64_t remaining = num_LL_expanded >= ll_step_limit
+            ? 0 : ll_step_limit - num_LL_expanded;
+        search_engines[agent]->setExpansionBudget(remaining);
+    } else {
+        search_engines[agent]->setExpansionBudget(std::numeric_limits<uint64_t>::max());
+    }
+}
+
+bool PBS::finishSolve() {
+    runtime = (double)(clock() - start) / CLOCKS_PER_SEC;
+    if (ll_budget_hit) {
+        solution_found = false;
+        solution_cost = -1;
+        std::cerr << "[PBS_TERMINATION] time_limit_exceeded=0 node_limit_exceeded=0"
+                  << " ll_limit_exceeded=1 cpu_runtime_s=" << runtime
+                  << " time_limit_s=" << time_limit << " hl_expanded=" << num_HL_expanded
+                  << " node_limit=" << node_limit << " ll_expanded=" << num_LL_expanded
+                  << " ll_step_limit=" << ll_step_limit << std::endl;
+    }
+    std::cerr << "[PBS_SEARCH_STATS] success=" << solution_found
+              << " reason=" << (solution_found ? "solved" : termination_reason)
+              << " cpu_runtime_s=" << runtime << " time_limit_s=" << time_limit
+              << " hl_expanded=" << num_HL_expanded << " ll_expanded=" << num_LL_expanded
+              << " ll_generated=" << num_LL_generated << " ll_step_limit=" << ll_step_limit
+              << std::endl;
     return solution_found;
 }
 
@@ -209,9 +251,11 @@ bool PBS::generateChild(int child_id, PBSNode* parent, int low, int high) {
 bool PBS::findPathForSingleAgent(PBSNode& node, const set<int>& higher_agents,
                                  int a, Path& new_path) {
     clock_t t = clock();
+    prepareLowLevel(a);
     new_path = search_engines[a]->findOptimalPath(
         higher_agents, paths, a);  // TODO: add runtime check to the low level
     num_LL_expanded += search_engines[a]->num_expanded;
+    ll_budget_hit = ll_budget_hit || search_engines[a]->expansion_budget_hit;
     num_LL_generated += search_engines[a]->num_generated;
     runtime_build_CT += search_engines[a]->runtime_build_CT;
     runtime_build_CAT += search_engines[a]->runtime_build_CAT;
@@ -544,6 +588,12 @@ void PBS::savePaths(const string& fileName) const {
 std::vector<std::vector<std::tuple<int, int, double, int>>> PBS::getPaths() {
     std::vector<std::vector<std::tuple<int, int, double, int>>> new_mapf_plan;
     new_mapf_plan.resize(num_of_agents);
+    // The server uses its normal fallback when success=false. Never export
+    // partial root paths or dangling child paths after a budget abort.
+    if (!solution_found &&
+        (ll_step_limit != 0 ||
+         paths.size() != static_cast<size_t>(num_of_agents)))
+        return new_mapf_plan;
     if (screen > 0) {
         std::cout << "######################################" << std::endl;
         printf("Num of agents: %d\n", num_of_agents);
@@ -624,13 +674,18 @@ bool PBS::terminate(PBSNode* curr) {
             printResults();
         return true;
     }
-    if (runtime > time_limit ||
-        num_HL_expanded > node_limit) {
+    const bool cpu_exceeded = time_limit > 0 && runtime > time_limit;
+    const bool hl_exceeded = num_HL_expanded > node_limit;
+    if (cpu_exceeded || hl_exceeded) {
+        termination_reason = cpu_exceeded ? "cpu_limit" : "hl_limit";
 
         std::cerr
             << "[PBS_TERMINATION]"
-            << " time_limit_exceeded=" << (runtime > time_limit)
-            << " node_limit_exceeded=" << (num_HL_expanded > node_limit)
+            << " time_limit_exceeded=" << cpu_exceeded
+            << " node_limit_exceeded=" << hl_exceeded
+            << " ll_limit_exceeded=0"
+            << " ll_expanded=" << num_LL_expanded
+            << " ll_step_limit=" << ll_step_limit
             << " cpu_runtime_s=" << runtime
             << " time_limit_s=" << time_limit
             << " hl_expanded=" << num_HL_expanded
@@ -658,13 +713,19 @@ bool PBS::generateRoot() {
         // CAT cat(dummy_start->makespan + 1);  // initialized to false
         // updateReservationTable(cat, i, *dummy_start);
         clock_t t = clock();
+        prepareLowLevel(i);
         auto new_path =
             search_engines[i]->findOptimalPath(higher_agents, paths, i);
         double search_time = (double)(clock() - t) / CLOCKS_PER_SEC;
         num_LL_expanded += search_engines[i]->num_expanded;
+        ll_budget_hit = ll_budget_hit || search_engines[i]->expansion_budget_hit;
         num_LL_generated += search_engines[i]->num_generated;
         if (new_path.empty()) {
-            cout << "No path exists for agent " << i << endl;
+            if (!ll_budget_hit)
+                cout << "No path exists for agent " << i << endl;
+            // A partial root was never registered with allNodes_table.
+            paths.clear();
+            delete root;
             return false;
         }
         root->paths.emplace_back(i, new_path);

@@ -11,6 +11,7 @@
 #include <rpc/rpc_error.h>
 #include <cstdlib>
 #include <chrono>
+#include <cmath>
 #include <thread>
 
 #include <boost/program_options.hpp>
@@ -36,7 +37,8 @@ int main(int argc, char** argv) {
 		("output,o", po::value<string>(), "output file for statistics")
 		("outputPaths", po::value<string>(), "output file for paths")
 		("agentNum,k", po::value<int>()->default_value(0), "number of agents")
-		("cutoffTime,t", po::value<double>()->default_value(3), "cutoff time (seconds)")
+		("cutoffTime,t", po::value<double>()->default_value(3), "CPU cutoff (seconds; 0 disables with LL budget)")
+        ("llStepLimit", po::value<long long>()->default_value(0), "cumulative LL expansions per PBS solve; 0 disables")
 		("screen,s", po::value<int>()->default_value(1), "screen option (0: none; 1: results; 2:all)")
 		("stats", po::value<bool>()->default_value(false), "write to files some detailed statistics")
         ("portNum", po::value<int>()->default_value(8080), "port number for the server")
@@ -52,6 +54,13 @@ int main(int argc, char** argv) {
     }
 
     po::notify(vm);
+    const auto ll_limit = vm["llStepLimit"].as<long long>();
+    const auto cpu_limit = vm["cutoffTime"].as<double>();
+    if (ll_limit < 0 || !std::isfinite(cpu_limit) || cpu_limit < 0 ||
+        (cpu_limit == 0 && ll_limit == 0)) {
+        std::cerr << "Invalid PBS CPU/LL budget combination" << std::endl;
+        return 1;
+    }
 
     int seed = vm["seed"].as<int>();
     srand(seed);  // Set the random seed for reproducibility
@@ -183,6 +192,7 @@ int main(int argc, char** argv) {
                     srand(candidate_seed);
                     Instance candidate_instance(graph,screen); candidate_instance.loadAgents(mapf_instance);
                     PBS candidate_planner(candidate_instance,false,screen);
+                    candidate_planner.setLLStepLimit(static_cast<uint64_t>(ll_limit));
                     const auto start=std::chrono::steady_clock::now();
                     const bool ok=candidate_planner.solve(vm["cutoffTime"].as<double>());
                     const double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
@@ -227,6 +237,7 @@ int main(int argc, char** argv) {
         // SIPP's time-based dominance does not optimize spatial penalties.
         // Every source, including zero, uses the same space-time A* here.
         PBS pbs(instance, routing_bridge ? false : vm["sipp"].as<bool>(), screen);
+        pbs.setLLStepLimit(static_cast<uint64_t>(ll_limit));
         // run
         double runtime = 0;
         bool success = false;

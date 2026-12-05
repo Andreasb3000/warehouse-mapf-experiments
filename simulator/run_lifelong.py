@@ -129,8 +129,10 @@ def execution_lookahead(cutoff_s, lookahead_s, velocity_cm_s, ticks_per_second):
     seconds = cutoff_s if lookahead_s is None else lookahead_s
     if not np.isfinite(seconds) or seconds < 0:
         raise ValueError("execution_lookahead_s must be finite and nonnegative")
-    if not np.isfinite(cutoff_s) or cutoff_s <= 0:
-        raise ValueError("cutoffTime must be finite and positive")
+    if not np.isfinite(cutoff_s) or cutoff_s < 0:
+        raise ValueError("cutoffTime must be finite and nonnegative")
+    if cutoff_s == 0 and lookahead_s is None:
+        raise ValueError("Explicit execution lookahead required when CPU cutoff is disabled")
     if not np.isfinite(velocity_cm_s) or velocity_cm_s <= 0:
         raise ValueError("velocity must be finite and positive")
     if not np.isfinite(ticks_per_second) or ticks_per_second <= 0:
@@ -179,6 +181,7 @@ def run_lifelong_argos(
     save_heuristics_table: bool = False,
     scenario_file: str = None,
     execution_lookahead_s: float = None,
+    ll_step_limit: int = 0,
 ):
     """Function to run the LSMART simulator with the given parameters.
 
@@ -345,6 +348,12 @@ def run_lifelong_argos(
     # Execution lookahead is independent of the planner's CPU budget when
     # explicitly configured. Each execution action covers half a grid cell.
     # Retain the original coupling for callers that omit the new option.
+    if type(ll_step_limit) is not int or not 0 <= ll_step_limit <= 2**63 - 1:
+        raise ValueError("ll_step_limit must be a nonnegative signed 64-bit integer")
+    if ll_step_limit and planner != "PBS":
+        raise ValueError("LL budget is supported only for PBS")
+    if cutoffTime == 0 and (planner != "PBS" or ll_step_limit == 0):
+        raise ValueError("Disabling CPU cutoff requires PBS and a positive LL budget")
     look_ahead_dist, look_ahead_tick = execution_lookahead(
         cutoffTime, execution_lookahead_s, velocity, ticks_per_second)
 
@@ -430,6 +439,8 @@ def run_lifelong_argos(
                 f"--screen={screen}",
                 f"--cutoffTime={cutoffTime}",
             ]
+            if ll_step_limit:
+                planner_command.append(f"--llStepLimit={ll_step_limit}")
         # Transient MAPF PBS
         elif planner == "TPBS":
             planner_command = [

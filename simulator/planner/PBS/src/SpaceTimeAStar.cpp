@@ -21,6 +21,7 @@ Path SpaceTimeAStar::findOptimalPath(const set<int>& higher_agents, const vector
     optimal = true;
     Path path;
     num_expanded = 0;
+    expansion_budget_hit = false;
     num_generated = 0;
     runtime_build_CAT = 0;
 
@@ -72,6 +73,10 @@ Path SpaceTimeAStar::findOptimalPath(const set<int>& higher_agents, const vector
 
     while (!open_list.empty())
     {
+        if (num_expanded >= expansion_budget) {
+            expansion_budget_hit = true;
+            break; // Existing releaseNodes() cleans up before return.
+        }
         auto* curr = popNode();
         assert(curr->location >= 0);
         // check if the popped node is a goal

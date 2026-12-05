@@ -39,6 +39,8 @@ public:
 
     ////////////////////////////////////////////////////////////////////////////////////////////
     // Runs the algorithm until the problem is solved or time is exhausted
+    // Zero LL limit preserves the legacy CPU-budget mode.
+    void setLLStepLimit(uint64_t n) { ll_step_limit = n; }
     bool solve(double time_limit);
 
     PBS(const Instance& instance, bool sipp, int screen);
@@ -70,6 +72,11 @@ private:
 
     double time_limit;
     int node_limit = MAX_NODES;
+    uint64_t ll_step_limit = 0;
+    bool ll_budget_hit = false;
+    string termination_reason = "search_exhausted";
+    void prepareLowLevel(int agent);
+    bool finishSolve();
 
     clock_t start;
 

@@ -25,6 +25,7 @@ void SIPP::updatePath(const LLNode* goal, vector<PathEntry>& path) {
 Path SIPP::findOptimalPath(const set<int>& higher_agents,
                            const vector<Path*>& paths, int agent) {
     reset();
+    expansion_budget_hit = false;
     runtime_build_CAT = 0;
 
     // build constraint table
@@ -79,6 +80,10 @@ Path SIPP::findOptimalPath(const set<int>& higher_agents,
     pushNodeToOpen(start);
 
     while (!open_list.empty()) {
+        if (num_expanded >= expansion_budget) {
+            expansion_budget_hit = true;
+            break;
+        }
         auto curr = open_list.top();
         open_list.pop();
         curr->in_openlist = false;

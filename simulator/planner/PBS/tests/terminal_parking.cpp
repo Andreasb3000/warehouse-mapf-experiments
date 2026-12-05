@@ -88,6 +88,33 @@ void high_level(const shared_ptr<Graph>& graph,bool sipp,int seed) {
             "PBS lost the active robot's destination");
     planner.clearSearchEngines();
 }
+void ll_budget(const shared_ptr<Graph>& graph, bool sipp) {
+    Instance instance(graph,0);
+    instance.loadAgents(instance_json(false)); // Two agents with an initial conflict.
+    srand(42);
+    PBS reference(instance,sipp,0);
+    require(reference.solve(5), "LL calibration fixture did not solve");
+    const uint64_t required = reference.num_LL_expanded;
+    const auto expected = reference.getPaths();
+    require(required > 1, "Fixture needs more than one low-level expansion");
+    reference.clearSearchEngines();
+    for (const auto budget : {uint64_t(1), required, required-1}) {
+        srand(42);
+        PBS bounded(instance,sipp,0);
+        bounded.setLLStepLimit(budget);
+        const bool ok = bounded.solve(0);
+        require(bounded.num_LL_expanded <= budget, "LL budget overshot");
+        if (budget == required) {
+            require(ok && bounded.getPaths() == expected, "Exact sufficient budget changed solution");
+        } else {
+            require(!ok && bounded.num_LL_expanded == budget, "Insufficient LL budget did not stop search");
+            const auto paths = bounded.getPaths();
+            require(paths.size()==2 && paths[0].empty() && paths[1].empty(),
+                    "Failed solve exported unsafe partial paths");
+        }
+        bounded.clearSearchEngines();
+    }
+}
 } // namespace
 
 int main(int argc,char** argv) {
@@ -101,6 +128,8 @@ int main(int argc,char** argv) {
         auto graph=std::make_shared<Graph>(filename,0);
         if(solver!="SIPP")low_level<SpaceTimeAStar>(graph);
         if(solver!="ASTAR")low_level<SIPP>(graph);
+        if(solver!="SIPP")ll_budget(graph,false);
+        if(solver!="ASTAR")ll_budget(graph,true);
         for(int seed=0;seed<12;++seed) {
             if(solver!="SIPP")high_level(graph,false,seed);
             if(solver!="ASTAR")high_level(graph,true,seed);
