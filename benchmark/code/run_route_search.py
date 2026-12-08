@@ -312,14 +312,22 @@ def main():
     parser.add_argument('--methods', nargs='+', choices=METHODS, default=list(METHODS))
     parser.add_argument('--partition', choices=PARTITIONS, default='cells')
     parser.add_argument('--horizon-s', type=int, default=240)
-    parser.add_argument('--cpu-cutoff-s', type=int, default=1,
+    parser.add_argument('--cpu-cutoff-s', type=int, default=0,
                         help='PBS CPU seconds per candidate; 0 disables with a positive LL budget')
-    parser.add_argument('--ll-step-limit', type=int, default=0,
+    parser.add_argument('--ll-step-limit', type=int, default=None,
                         help='Cumulative low-level expansions per PBS candidate; 0 disables')
     parser.add_argument('--execution-lookahead-s', type=float, default=1.0,
                         help='Nominal execution lookahead in seconds, independent of CPU cutoff')
     parser.add_argument('--minimum-mean-eta-gain-s', type=float, default=.5)
     args = parser.parse_args()
+
+    # Default to the calibrated deterministic LL budget.
+    # Explicit positive CPU-only configurations retain
+    # compatibility with historical experiments.
+    if args.ll_step_limit is None:
+        args.ll_step_limit = (
+            0 if args.cpu_cutoff_s > 0 else 5_000_000
+        )
     if Path(args.study).name != args.study or args.study in ('', '.', '..'):
         parser.error('Choose a fresh simple study name')
     if args.horizon_s < 20 or args.horizon_s % 2:
